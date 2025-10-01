@@ -1,0 +1,45 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.env
+.venv/
+venv/
+.pytest_cache/
+.idea/
+.vscode/
+
+# FastAPI / app data
+/data/
+!/data/.gitkeep
+/papers/
+!/papers/.gitkeep
+
+# Logs
+logs/
+*.log
+
+# Node / Vite
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/.cache/
+
+# TypeScript
+frontend/*.tsbuildinfo
+
+# Misc
+*.swp
+*.swo
+
+# Ignore model caches
+.huggingface/
+/.cache/
+
+# Local config
+*.local
