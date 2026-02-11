@@ -35,3 +35,44 @@ export async function reindex(): Promise<{ indexed_chunks: number; dim: number }
   }
   return res.json()
 }
+
+export async function askStream(
+  question: string,
+  mode: Mode,
+  use_web: boolean | undefined,
+  onDelta: (delta: string) => void,
+  onDone: (final: { citations: AskResponse['citations'] }) => void,
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/ask_stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question, mode, use_web }),
+  })
+  if (!res.ok || !res.body) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`Stream error ${res.status}: ${text}`)
+  }
+  const reader = res.body.getReader()
+  const dec = new TextDecoder()
+  let buffer = ''
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += dec.decode(value, { stream: true })
+    const frames = buffer.split('\n\n')
+    buffer = frames.pop() ?? ''
+    for (const frame of frames) {
+      const line = frame.split('\n').find(l => l.startsWith('data:'))
+      if (!line) continue
+      const jsonStr = line.slice(5).trim()
+      if (!jsonStr) continue
+      try {
+        const obj = JSON.parse(jsonStr)
+        if (obj.delta) onDelta(String(obj.delta))
+        if (obj.done) onDone({ citations: obj.citations ?? [] })
+      } catch {
+        // ignore malformed chunk
+      }
+    }
+  }
+}

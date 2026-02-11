@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react'
-import { ask, reindex, type AskResponse, type Mode } from './api'
+import { ask, askStream, reindex, type AskResponse, type Mode } from './api'
 
 type ChatMessage = {
   role: 'user' | 'assistant'
@@ -27,12 +27,25 @@ export default function App() {
     setMessages((prev) => [...prev, { role: 'user', content: q }])
     setQuestion('')
     setLoading(true)
+    // Start a streaming assistant message
+    const idx = messages.length + 1
+    setMessages((prev) => [...prev, { role: 'assistant', content: '' }])
+    let acc = ''
     try {
-      const res = await ask(q, mode, useWeb)
-      const assistantText = res.answer
-      setMessages((prev) => [...prev, { role: 'assistant', content: assistantText, citations: res.citations }])
-    } catch (err: any) {
-      setMessages((prev) => [...prev, { role: 'assistant', content: `Error: ${err?.message || String(err)}` }])
+      await askStream(q, mode, useWeb, (delta) => {
+        acc += delta
+        setMessages((prev) => prev.map((m, i) => i === idx ? { ...m, content: acc } : m))
+      }, (final) => {
+        setMessages((prev) => prev.map((m, i) => i === idx ? { ...m, citations: final.citations } : m))
+      })
+    } catch (streamErr: any) {
+      // Fallback to non-streaming
+      try {
+        const res = await ask(q, mode, useWeb)
+        setMessages((prev) => prev.map((m, i) => i === idx ? { ...m, content: res.answer, citations: res.citations } : m))
+      } catch (err: any) {
+        setMessages((prev) => prev.map((m, i) => i === idx ? { ...m, content: `Error: ${err?.message || String(err)}` } : m))
+      }
     } finally {
       setLoading(false)
     }

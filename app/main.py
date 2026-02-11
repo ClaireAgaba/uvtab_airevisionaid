@@ -1,9 +1,11 @@
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Iterable
 import os
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+import json
 
 from .config import settings
 from .embeddings import embed_texts, embed_text
@@ -90,11 +92,7 @@ def ask(req: AskRequest) -> AskResponse:
     if len(q.split()) < 3 or q.lower() in {"hi", "hello", "hey", "yo"}:
         return AskResponse(
             answer=(
-                "Hi, how are you? How may we help you today?\n\n"
-                "Ask any UVTAB Electronics exam-style question (Year 1/2 Sem 1). For example:\n"
-                "- Explain the function of a Zener diode in voltage regulation.\n"
-                "- Derive the resonant frequency of an RLC circuit and discuss bandwidth.\n"
-                "- Sketch and explain the V–I characteristic of a PN junction."
+                "Hi, how are you? Welcome to the UVTAB revision classroom. How may I help you today?"
             ),
             citations=[],
         )
@@ -113,11 +111,7 @@ def ask(req: AskRequest) -> AskResponse:
     if any(phrase in ql for phrase in SMALLTALK):
         return AskResponse(
             answer=(
-                "I’m your UVTAB Electronics revision assistant. I can:\n"
-                "- Answer UVTAB-style questions in examiner format (steps, formulas, units).\n"
-                "- Discuss how examiners phrase questions and what they expect.\n"
-                "- Cite sources from past papers (and web if enabled).\n\n"
-                "Try asking: ‘Explain the function of a Zener diode in voltage regulation.’"
+                "Hi, how are you? Welcome to the UVTAB revision classroom. How may I help you today?"
             ),
             citations=[],
         )
@@ -181,3 +175,78 @@ def ask(req: AskRequest) -> AskResponse:
     answer = synthesize_answer(req.question, retrieved_payload, mode=req.mode or "answer")
 
     return AskResponse(answer=answer, citations=citations)
+
+
+def _stream_text_chunks(text: str, chunk_size: int = 40) -> Iterable[bytes]:
+    """Yield Server-Sent Events (SSE) data frames for the given text."""
+    # Send small chunks to simulate typing
+    for i in range(0, len(text), chunk_size):
+        delta = text[i:i+chunk_size]
+        payload = {"delta": delta}
+        yield f"data: {json.dumps(payload)}\n\n".encode("utf-8")
+
+
+@app.post("/api/ask_stream")
+def ask_stream(req: AskRequest):
+    """Stream the assistant's answer as it is generated (typing effect).
+
+    Note: For now we stream after synthesis is ready to ensure compatibility
+    even without OpenAI streaming support.
+    """
+    if not req.question or not req.question.strip():
+        raise HTTPException(status_code=400, detail="question is required")
+    if RT is None:
+        raise HTTPException(status_code=503, detail="Index not loaded. Run /api/reindex first.")
+
+    # Use the same retrieval pipeline as /api/ask
+    q = req.question.strip()
+    q_emb = embed_text(q)
+    top_k = settings.TOP_K
+    scores, idxs, metas = VS.search(q_emb, top_k)  # type: ignore
+
+    retrieved_payload: List[Dict[str, Any]] = []
+    citations: List[Dict[str, Any]] = []
+    for i, r in enumerate(metas):
+        if r is None:
+            continue
+        retrieved_payload.append({
+            "file": r.source_file,
+            "page": r.page,
+            "text": r.text,
+            "year": r.year,
+            "semester": r.semester,
+            "chunk_id": r.id,
+            "score": float(scores[i]) if i < len(scores) else None,
+        })
+        citations.append({
+            "file": r.source_file,
+            "page": r.page,
+            "year": r.year,
+            "semester": r.semester,
+            "chunk_id": r.id,
+        })
+
+    # Scope guard
+    max_score = float(max(scores)) if scores is not None and len(scores) > 0 else 0.0
+    if max_score < settings.SCOPE_MIN_SCORE:
+        final_text = (
+            f"Out of scope: This assistant focuses on {settings.SCOPE_NAME}. "
+            "Please ask within this scope."
+        )
+
+        def gen_decline():
+            for b in _stream_text_chunks(final_text):
+                yield b
+            yield f"data: {json.dumps({'done': True, 'citations': []})}\n\n".encode("utf-8")
+
+        return StreamingResponse(gen_decline(), media_type="text/event-stream")
+
+    # Synthesize full answer, then stream it as chunks
+    answer = synthesize_answer(q, retrieved_payload, mode=req.mode or "answer")
+
+    def gen():
+        for b in _stream_text_chunks(answer):
+            yield b
+        yield f"data: {json.dumps({'done': True, 'citations': citations})}\n\n".encode("utf-8")
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
